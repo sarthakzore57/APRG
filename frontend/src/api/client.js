@@ -1,7 +1,9 @@
-export const API_URL =
+const RAW_API_URL =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? "http://localhost:8000/api" : "https://gaai-aprg-backend-0xoy.onrender.com/api");
 
+export const API_URL = String(RAW_API_URL).replace(/[\s"']+/g, "").replace(/\/+$/, "");
+export const ROOT_URL = API_URL.replace(/\/api$/i, "");
 export const IS_LOCAL_API = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(API_URL);
 
 export function getToken() {
@@ -30,11 +32,10 @@ export function getUser() {
 }
 
 export async function checkServerHealth(timeoutMs = IS_LOCAL_API ? 2500 : 8000) {
-  const rootUrl = API_URL.replace(/\/api\/?$/, "");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${rootUrl}/health`, {
+    const res = await fetch(`${ROOT_URL}/health`, {
       method: "GET",
       cache: "no-store",
       signal: controller.signal,
@@ -66,8 +67,7 @@ export async function waitForBackendReady({ maxWaitMs = IS_LOCAL_API ? 4000 : 11
 }
 
 export function warmupBackend() {
-  const rootUrl = API_URL.replace(/\/api\/?$/, "");
-  fetch(`${rootUrl}/health`, { method: "GET", cache: "no-store" }).catch(() => {});
+  fetch(`${ROOT_URL}/health`, { method: "GET", cache: "no-store" }).catch(() => {});
 }
 
 async function request(path, options = {}) {
