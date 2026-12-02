@@ -6,9 +6,6 @@ from app.api.deps import require_admin
 from app.core.database import get_db
 from app.models.entities import FileKind, KnowledgeDocument, Project, StoredFile, User, UserRole
 from app.schemas.dto import KnowledgeMetadata
-from app.services.ai_provider import get_ai_provider
-from app.services.extraction import chunk_text, clean_text, extract_text
-from app.services.rag import RagService
 from app.services.storage import StorageService
 
 
@@ -73,6 +70,10 @@ async def upload_knowledge_base(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
+    from app.services.ai_provider import get_ai_provider
+    from app.services.extraction import chunk_text, clean_text, extract_text
+    from app.services.rag import RagService
+
     storage = StorageService()
     key, size = await storage.save_upload(file, "uploads/knowledge-base")
     text = clean_text(extract_text(storage.path_for(key)))

@@ -8,10 +8,22 @@ class Base(DeclarativeBase):
     pass
 
 
+def database_connect_args(database_url: str) -> dict:
+    if database_url.startswith("sqlite"):
+        return {"check_same_thread": False}
+    if database_url.startswith("postgresql"):
+        args: dict = {"connect_timeout": 10}
+        if ":6543/" in database_url or "pooler.supabase.com" in database_url:
+            args["prepare_threshold"] = None
+        return args
+    return {}
+
+
 settings = get_settings()
 engine_options = {"pool_pre_ping": True}
-if settings.database_url.startswith("sqlite"):
-    engine_options["connect_args"] = {"check_same_thread": False}
+connect_args = database_connect_args(settings.database_url)
+if connect_args:
+    engine_options["connect_args"] = connect_args
 
 engine = create_engine(settings.database_url, **engine_options)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

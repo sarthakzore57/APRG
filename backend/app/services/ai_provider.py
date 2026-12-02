@@ -1,14 +1,146 @@
 import json
+import re
 import time
 from abc import ABC, abstractmethod
 from http.client import RemoteDisconnected
 from socket import gaierror
 
 from google import genai
+from google.genai import types
 from google.genai.errors import APIError, ServerError
 from requests import RequestException
 
 from app.core.config import get_settings
+
+
+def _repair_json_text(raw: str) -> str:
+    """Repair invalid backslash escapes, raw control chars, trailing commas, and truncated closures."""
+    out: list[str] = []
+    stack: list[str] = []
+    in_string = False
+    i = 0
+    n = len(raw)
+
+    while i < n:
+        ch = raw[i]
+        if in_string:
+            if ch == "\\":
+                if i + 1 >= n:
+                    out.append("\\\\")
+                    i += 1
+                    continue
+                nxt = raw[i + 1]
+                if nxt in '"\\/bfnrt':
+                    out.append("\\" + nxt)
+                    i += 2
+                elif nxt == "u":
+                    hex_part = raw[i + 2 : i + 6]
+                    if len(hex_part) == 4 and all(c in "0123456789abcdefABCDEF" for c in hex_part):
+                        out.append("\\u" + hex_part)
+                        i += 6
+                    else:
+                        out.append("\\\\u")
+                        i += 2
+                else:
+                    out.append("\\\\" + nxt)
+                    i += 2
+            elif ch == '"':
+                in_string = False
+                out.append(ch)
+                i += 1
+            elif ch == "\n":
+                out.append("\\n")
+                i += 1
+            elif ch == "\r":
+                out.append("\\r")
+                i += 1
+            elif ch == "\t":
+                out.append("\\t")
+                i += 1
+            elif ord(ch) < 0x20:
+                out.append(" ")
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+        else:
+            if ch == '"':
+                in_string = True
+                out.append(ch)
+            elif ch == "{":
+                stack.append("}")
+                out.append(ch)
+            elif ch == "[":
+                stack.append("]")
+                out.append(ch)
+            elif ch in "}]":
+                # Drop trailing comma immediately preceding a closing brace/bracket.
+                j = len(out) - 1
+                while j >= 0 and out[j] in " \t\r\n":
+                    j -= 1
+                if j >= 0 and out[j] == ",":
+                    out.pop(j)
+                if stack and stack[-1] == ch:
+                    stack.pop()
+                out.append(ch)
+            else:
+                out.append(ch)
+            i += 1
+
+    if in_string:
+        out.append('"')
+    while stack:
+        j = len(out) - 1
+        while j >= 0 and out[j] in " \t\r\n":
+            j -= 1
+        if j >= 0 and out[j] == ",":
+            out.pop(j)
+        out.append(stack.pop())
+
+    return "".join(out)
+
+
+def parse_ai_json(text: str) -> dict:
+    """Extract and parse a JSON object from LLM output, repairing common escape/truncation issues."""
+    cleaned = text.strip()
+    if "```json" in cleaned:
+        cleaned = cleaned.split("```json", 1)[1]
+        if "```" in cleaned:
+            cleaned = cleaned.split("```", 1)[0]
+    elif "```" in cleaned:
+        cleaned = cleaned.split("```", 1)[1]
+        if "```" in cleaned:
+            cleaned = cleaned.split("```", 1)[0]
+
+    cleaned = cleaned.strip()
+    if "{" not in cleaned:
+        raise ValueError("Expected JSON object from AI response")
+
+    candidate = cleaned[cleaned.index("{") :]
+    variants = [candidate]
+    last_brace = candidate.rfind("}")
+    if last_brace != -1 and last_brace < len(candidate) - 1:
+        variants.append(candidate[: last_brace + 1])
+
+    for variant in variants:
+        try:
+            parsed = json.loads(variant, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    last_err: Exception | None = None
+    for variant in variants:
+        try:
+            repaired = _repair_json_text(variant)
+            parsed = json.loads(repaired, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except (json.JSONDecodeError, ValueError) as exc:
+            last_err = exc
+
+    raise last_err or ValueError("Expected JSON object from AI response")
 
 
 class AIProvider(ABC):
@@ -37,16 +169,26 @@ class GeminiProvider(AIProvider):
         self.settings = settings
         self.client = genai.Client(api_key=settings.gemini_api_key)
 
-    def generate_text(self, prompt: str) -> str:
+    def generate_text(self, prompt: str, response_mime_type: str | None = None) -> str:
         last_error: Exception | None = None
+        config = types.GenerateContentConfig(response_mime_type=response_mime_type) if response_mime_type else None
         for model in self.settings.generation_models:
             for attempt in range(self.settings.gemini_max_retries + 1):
                 try:
-                    response = self.client.models.generate_content(model=model, contents=prompt)
+                    kwargs = {"model": model, "contents": prompt}
+                    if config is not None:
+                        kwargs["config"] = config
+                    response = self.client.models.generate_content(**kwargs)
                     return response.text or ""
-                except (APIError, ServerError) as exc:
+                except (APIError, ServerError, RequestException, OSError, RemoteDisconnected, gaierror) as exc:
                     last_error = exc
-                    if not self._should_retry(exc) or attempt == self.settings.gemini_max_retries:
+                    if isinstance(exc, APIError) and getattr(exc, "code", None) == 400 and config is not None:
+                        # Some models or endpoints reject response_mime_type; retry without structured config.
+                        config = None
+                        continue
+                    if isinstance(exc, (APIError, ServerError)) and not self._should_retry(exc):
+                        break
+                    if attempt == self.settings.gemini_max_retries:
                         break
                     time.sleep(self.settings.gemini_retry_delay_seconds * (attempt + 1))
         detail = str(last_error) if last_error else "unknown error"
@@ -54,35 +196,22 @@ class GeminiProvider(AIProvider):
         raise RuntimeError(f"Gemini generation failed after trying {models}: {detail}") from last_error
 
     def generate_json(self, prompt: str) -> dict:
-        text = self.generate_text(
+        json_prompt = (
             prompt
-            + "\nReturn strict JSON only. Do not wrap it in markdown fences or add commentary."
-        ).strip()
-        import re
-
-        cleaned = text
-        if "```json" in cleaned:
-            cleaned = cleaned.split("```json", 1)[1]
-            if "```" in cleaned:
-                cleaned = cleaned.split("```", 1)[0]
-        elif "```" in cleaned:
-            cleaned = cleaned.split("```", 1)[1]
-            if "```" in cleaned:
-                cleaned = cleaned.split("```", 1)[0]
-
-        cleaned = cleaned.strip()
-        match = re.search(r"(\{.*\})", cleaned, re.DOTALL)
-        if match:
-            cleaned = match.group(1)
-
-        try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
-            repaired = re.sub(r",\s*([\]\}])", r"\1", cleaned)
-            open_braces = repaired.count("{") - repaired.count("}")
-            open_brackets = repaired.count("[") - repaired.count("]")
-            repaired += ("]" * max(0, open_brackets)) + ("}" * max(0, open_braces))
-            return json.loads(repaired)
+            + "\nReturn strict valid JSON only. Properly escape all backslashes (\\\\) and quotes (\\\") inside strings. "
+            + "Do not wrap the JSON in markdown fences or add commentary."
+        )
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            raw = self.generate_text(
+                json_prompt if attempt == 0 else json_prompt + "\nCRITICAL: Ensure every JSON string is validly escaped.",
+                response_mime_type="application/json",
+            )
+            try:
+                return parse_ai_json(raw)
+            except (json.JSONDecodeError, ValueError) as exc:
+                last_exc = exc
+        raise last_exc or ValueError("Failed to parse JSON from AI response")
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []

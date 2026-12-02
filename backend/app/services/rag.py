@@ -1,8 +1,6 @@
 from uuid import uuid4
 import logging
 
-import chromadb
-
 from app.core.config import get_settings
 from app.services.ai_provider import AIProvider
 
@@ -38,6 +36,8 @@ DEFAULT_ACADEMIC_CHUNKS = [
 
 class RagService:
     def __init__(self, ai: AIProvider) -> None:
+        import chromadb
+
         self.ai = ai
         self.client = chromadb.PersistentClient(path=get_settings().chroma_path)
         self.collection = self.client.get_or_create_collection("academic_reports")

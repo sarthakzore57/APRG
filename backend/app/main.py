@@ -1,12 +1,41 @@
+from contextlib import asynccontextmanager
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import admin, auth, projects
 from app.core.config import get_settings
 
+logger = logging.getLogger(__name__)
+
+
+def startup_sync_users() -> None:
+    """Ensure schema exists on fresh DBs and default demo accounts are synced."""
+    try:
+        from sqlalchemy import inspect
+        from app.core.bootstrap import ensure_default_users
+        from app.core.database import Base, SessionLocal, engine
+        import app.models.entities  # noqa: F401
+
+        inspector = inspect(engine)
+        if not inspector.has_table("users"):
+            Base.metadata.create_all(bind=engine)
+
+        with SessionLocal() as db:
+            ensure_default_users(db)
+    except Exception as e:
+        logger.warning("Startup user sync skipped: %s", e)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup_sync_users()
+    yield
+
 
 settings = get_settings()
-app = FastAPI(title=settings.app_name)
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
 origins = [origin.strip() for origin in settings.frontend_origin.split(",") if origin.strip()]
 for default_origin in [
@@ -21,7 +50,7 @@ for default_origin in [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_origin_regex=r"^https://.*\.vercel\.app$|^https://.*\.onrender\.com$|^http://localhost:\d+$",
+    allow_origin_regex=r"^https://.*\.vercel\.app$|^https://.*\.onrender\.com$|^http://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -30,50 +59,6 @@ app.add_middleware(
 app.include_router(auth.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
-
-
-@app.on_event("startup")
-def startup_sync_users():
-    try:
-        from sqlalchemy import func, select
-        from app.core.database import SessionLocal
-        from app.core.security import hash_password
-        from app.models.entities import User, UserRole
-
-        with SessionLocal() as db:
-            clean_email = "sarthakzore237@gmail.com"
-            user = db.scalar(select(User).where(func.lower(User.email) == clean_email))
-            if not user:
-                user = User(
-                    email=clean_email,
-                    full_name="Sarthak Zore",
-                    password_hash=hash_password("Sarthak@123"),
-                    role=UserRole.student,
-                )
-                db.add(user)
-                db.commit()
-            elif not user.password_hash:
-                user.password_hash = hash_password("Sarthak@123")
-                db.commit()
-
-            clean_admin_email = "admin@example.com"
-            admin = db.scalar(select(User).where(func.lower(User.email) == clean_admin_email))
-            if not admin:
-                admin = User(
-                    email=clean_admin_email,
-                    full_name="Administrator",
-                    password_hash=hash_password("Admin@123"),
-                    role=UserRole.admin,
-                )
-                db.add(admin)
-                db.commit()
-            else:
-                admin.role = UserRole.admin
-                admin.password_hash = hash_password("Admin@123")
-                db.commit()
-    except Exception as e:
-        import logging
-        logging.getLogger(__name__).warning("Startup user sync skipped: %s", e)
 
 
 @app.get("/health")

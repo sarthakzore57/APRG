@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -31,11 +32,40 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def normalize_render_database_url(cls, value: str) -> str:
-        if value.startswith("postgres://"):
-            return value.replace("postgres://", "postgresql+psycopg://", 1)
-        if value.startswith("postgresql://"):
-            return value.replace("postgresql://", "postgresql+psycopg://", 1)
-        return value
+        raw = value.strip().strip('"').strip("'")
+        if raw.startswith("postgres://"):
+            raw = raw.replace("postgres://", "postgresql+psycopg://", 1)
+        elif raw.startswith("postgresql://"):
+            raw = raw.replace("postgresql://", "postgresql+psycopg://", 1)
+
+        if not raw.startswith("postgresql+psycopg://"):
+            return raw
+
+        scheme, rest = raw.split("://", 1)
+        slash_idx = rest.find("/")
+        authority = rest if slash_idx == -1 else rest[:slash_idx]
+        path_and_query = "" if slash_idx == -1 else rest[slash_idx:]
+
+        if authority.count("@") >= 1:
+            userinfo, hostport = authority.rsplit("@", 1)
+            if ":" in userinfo:
+                user, password = userinfo.split(":", 1)
+                safe_user = quote(unquote(user), safe="")
+                safe_password = quote(unquote(password), safe="")
+                authority = f"{safe_user}:{safe_password}@{hostport}"
+
+        parts = urlsplit(f"{scheme}://{authority}{path_and_query}")
+        filtered_query = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() not in {"pgbouncer", "connection_limit"}
+        ]
+        query_keys = {k.lower() for k, _ in filtered_query}
+        hostname = (parts.hostname or "").lower()
+        if (hostname.endswith(".supabase.com") or hostname.endswith(".neon.tech")) and "sslmode" not in query_keys:
+            filtered_query.append(("sslmode", "require"))
+
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(filtered_query), parts.fragment))
 
     @property
     def storage_path(self) -> Path:

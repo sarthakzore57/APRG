@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
+from app.core.bootstrap import DEFAULT_DEMO_ACCOUNTS, ensure_default_users
 from app.core.database import get_db
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.entities import User
@@ -11,6 +12,7 @@ from app.schemas.dto import PasswordReset, TokenRead, UserCreate, UserRead
 
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+_DEMO_EMAILS = {row[0] for row in DEFAULT_DEMO_ACCOUNTS}
 
 
 @router.post("/register", response_model=TokenRead)
@@ -36,6 +38,9 @@ def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
     clean_email = (form.username or "").strip().lower()
     clean_password = (form.password or "").strip()
     user = db.scalar(select(User).where(func.lower(User.email) == clean_email))
+    if not user and clean_email in _DEMO_EMAILS:
+        ensure_default_users(db)
+        user = db.scalar(select(User).where(func.lower(User.email) == clean_email))
     if not user or not verify_password(clean_password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
     return TokenRead(access_token=create_access_token(user.email), user=user)

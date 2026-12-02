@@ -3,7 +3,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.core.config import get_settings
-from app.core.database import Base
+from app.core.database import Base, database_connect_args
 from app.models import entities  # noqa: F401
 
 config = context.config
@@ -23,7 +23,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     configuration = config.get_section(config.config_ini_section)
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+    connect_args = database_connect_args(database_url)
     connectable = engine_from_config(
         configuration,
         prefix="sqlalchemy.",

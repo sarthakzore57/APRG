@@ -7,10 +7,7 @@ from app.api.deps import current_user, owned_project
 from app.core.database import SessionLocal, get_db
 from app.models.entities import FileKind, JobStatus, Project, ReportJob, StoredFile, User
 from app.schemas.dto import ChapterEdit, JobRead, ProjectCreate, ProjectRead, ProjectUpdate, RegenerateRequest
-from app.services.ai_provider import get_ai_provider
-from app.services.extraction import clean_text, extract_text
 from app.services.prompting import TEMPLATE_PRESETS, project_context
-from app.services.report_generator import run_report_job
 from app.services.storage import StorageService
 
 
@@ -59,6 +56,8 @@ async def upload_file(
 ) -> dict:
     if kind == FileKind.knowledge_base:
         raise HTTPException(status_code=400, detail="Use admin knowledge-base endpoint")
+    from app.services.extraction import clean_text, extract_text
+
     storage = StorageService()
     key, size = await storage.save_upload(file, f"uploads/projects/{project.id}")
     text = clean_text(extract_text(storage.path_for(key)))
@@ -79,6 +78,8 @@ async def upload_file(
 
 
 def run_job_with_fresh_session(job_id: int) -> None:
+    from app.services.report_generator import run_report_job
+
     db = SessionLocal()
     try:
         run_report_job(db, job_id)
@@ -121,6 +122,8 @@ def edit_chapter(payload: ChapterEdit, project: Project = Depends(owned_project)
 
 @router.post("/{project_id}/chapters/regenerate", response_model=ProjectRead)
 def regenerate_chapter(payload: RegenerateRequest, project: Project = Depends(owned_project), db: Session = Depends(get_db)) -> Project:
+    from app.services.ai_provider import get_ai_provider
+
     ai = get_ai_provider()
     files = [f for f in project.files if f.kind in {FileKind.material, FileKind.screenshot}]
     extracted = "\n\n".join((f.extracted_text or "")[:12000] for f in files)

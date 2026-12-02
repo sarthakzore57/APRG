@@ -1,4 +1,8 @@
-const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://gaai-aprg-backend-0xoy.onrender.com/api");
+export const API_URL =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? "http://localhost:8000/api" : "https://gaai-aprg-backend-0xoy.onrender.com/api");
+
+export const IS_LOCAL_API = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(API_URL);
 
 export function getToken() {
   return localStorage.getItem("aprg_token");
@@ -25,7 +29,7 @@ export function getUser() {
   }
 }
 
-export async function checkServerHealth(timeoutMs = 6000) {
+export async function checkServerHealth(timeoutMs = IS_LOCAL_API ? 2500 : 8000) {
   const rootUrl = API_URL.replace(/\/api\/?$/, "");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -40,6 +44,24 @@ export async function checkServerHealth(timeoutMs = 6000) {
   } catch {
     clearTimeout(timer);
     return false;
+  }
+}
+
+export async function waitForBackendReady({ maxWaitMs = IS_LOCAL_API ? 4000 : 55000, onAttempt } = {}) {
+  const startedAt = Date.now();
+  let attempt = 0;
+
+  while (true) {
+    attempt += 1;
+    if (onAttempt) onAttempt(attempt, Math.floor((Date.now() - startedAt) / 1000));
+    const ok = await checkServerHealth(IS_LOCAL_API ? 2000 : 8000);
+    if (ok) return true;
+
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs >= maxWaitMs) return false;
+
+    const delayMs = IS_LOCAL_API ? 1000 : 2500;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, maxWaitMs - elapsedMs)));
   }
 }
 
@@ -98,10 +120,18 @@ async function request(path, options = {}) {
       }
 
       if (err.name === "AbortError") {
-        throw new Error("Request timed out. The free Render backend may still be spinning up; please wait a moment and try again.");
+        throw new Error(
+          IS_LOCAL_API
+            ? `Local backend server (${API_URL}) timed out. Make sure the backend is running via start_dev.bat or uvicorn.`
+            : "Request timed out. The Render cloud backend is not responding yet; please wait a moment and try again."
+        );
       }
       if (err.message === "Failed to fetch" || err.message.toLowerCase().includes("networkerror")) {
-        throw new Error("Unable to connect to the backend server. The cloud server may be waking up from sleep (Render free tier), or check your network.");
+        throw new Error(
+          IS_LOCAL_API
+            ? `Cannot reach local backend server at ${API_URL}. Run start_dev.bat (or start uvicorn in backend/) and click Retry Now.`
+            : "Unable to connect to the cloud backend server. It may still be starting up or temporarily unavailable on Render."
+        );
       }
       throw err;
     }
@@ -171,7 +201,13 @@ export const api = {
       email: (payload.email || "").trim().toLowerCase(),
       full_name: (payload.full_name || "").trim(),
     };
-    return request("/auth/register", { method: "POST", body: JSON.stringify(cleanPayload), ...options });
+    return request("/auth/register", {
+      method: "POST",
+      body: JSON.stringify(cleanPayload),
+      timeoutMs: 25000,
+      maxRetries: IS_LOCAL_API ? 0 : 1,
+      ...options,
+    });
   },
   login: async (email, password, options = {}) => {
     const cleanEmail = (email || "").trim().toLowerCase();
@@ -181,8 +217,8 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,
-      timeoutMs: 120000,
-      maxRetries: 2,
+      timeoutMs: 25000,
+      maxRetries: IS_LOCAL_API ? 0 : 1,
       ...options,
     });
   },
@@ -194,8 +230,8 @@ export const api = {
     return request("/auth/reset-password", {
       method: "POST",
       body: JSON.stringify(cleanPayload),
-      timeoutMs: 120000,
-      maxRetries: 2,
+      timeoutMs: 25000,
+      maxRetries: IS_LOCAL_API ? 0 : 1,
       ...options,
     });
   },

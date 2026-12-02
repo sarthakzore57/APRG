@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { BookOpen, CheckCircle2, Eye, EyeOff, KeyRound, LogIn, Mail, RefreshCw, ShieldCheck, Sparkles, User, UserPlus, Zap } from "lucide-react";
-import { api, checkServerHealth, setSession, warmupBackend } from "../api/client";
+import { api, checkServerHealth, IS_LOCAL_API, setSession, waitForBackendReady, warmupBackend } from "../api/client";
 
 export function Auth({ onAuthed }) {
   const [mode, setMode] = useState("login"); // "login" | "register" | "reset"
@@ -20,14 +20,14 @@ export function Auth({ onAuthed }) {
     let pollTimer;
 
     async function probeServer() {
-      const isOnline = await checkServerHealth(4000);
+      const isOnline = await checkServerHealth(IS_LOCAL_API ? 2500 : 6000);
       if (!isMounted) return;
       if (isOnline) {
         setServerStatus("online");
       } else {
-        setServerStatus("waking");
-        // Keep checking every 6 seconds until awake
-        pollTimer = setTimeout(probeServer, 6000);
+        setServerStatus(IS_LOCAL_API ? "offline" : "waking");
+        // Keep checking every 4-6 seconds until reachable
+        pollTimer = setTimeout(probeServer, IS_LOCAL_API ? 4000 : 6000);
       }
     }
 
@@ -80,10 +80,43 @@ export function Auth({ onAuthed }) {
     setRetryNotice("");
 
     try {
+      if (serverStatus !== "online") {
+        setRetryNotice(
+          IS_LOCAL_API
+            ? "Checking local backend server at localhost:8000..."
+            : "Waking cloud server on Render before signing in..."
+        );
+        const ready = await waitForBackendReady({
+          onAttempt: (attempt) => {
+            if (attempt > 1) {
+              setRetryNotice(
+                IS_LOCAL_API
+                  ? `Waiting for local backend server (check ${attempt})...`
+                  : `Cloud server is spinning up, checking readiness (attempt ${attempt})...`
+              );
+            }
+          },
+        });
+        if (!ready) {
+          setServerStatus(IS_LOCAL_API ? "offline" : "waking");
+          throw new Error(
+            IS_LOCAL_API
+              ? "Local backend server is not running on http://localhost:8000. Run start_dev.bat (or start uvicorn in backend/) and click Retry Now."
+              : "Cloud backend server did not start within 55s. The Render free-tier service may still be booting or failing to start (check Render service logs & database status)."
+          );
+        }
+        setServerStatus("online");
+        setRetryNotice("");
+      }
+
       let result;
       const options = {
         onRetry: (attempt, max) => {
-          setRetryNotice(`Cloud server is spinning up, retrying automatically (attempt ${attempt}/${max})...`);
+          setRetryNotice(
+            IS_LOCAL_API
+              ? `Retrying local server connection (${attempt}/${max})...`
+              : `Cloud server is spinning up, retrying automatically (attempt ${attempt}/${max})...`
+          );
         },
       };
 
@@ -97,6 +130,13 @@ export function Auth({ onAuthed }) {
       setSession(result.access_token, result.user);
       onAuthed();
     } catch (err) {
+      if (
+        err.message.toLowerCase().includes("connect") ||
+        err.message.toLowerCase().includes("timed out") ||
+        err.message.toLowerCase().includes("not running")
+      ) {
+        setServerStatus(IS_LOCAL_API ? "offline" : "waking");
+      }
       setError(err.message);
     } finally {
       setLoading(false);
@@ -165,8 +205,24 @@ export function Auth({ onAuthed }) {
                 {serverStatus === "online" ? (
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded-full border border-emerald-300">
                     <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                    Cloud Server Online
+                    {IS_LOCAL_API ? "Local Server Online" : "Cloud Server Online"}
                   </span>
+                ) : serverStatus === "offline" ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await checkServerHealth(2500);
+                      if (ok) {
+                        setServerStatus("online");
+                        setError("");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-red-900 bg-red-100/90 hover:bg-red-200/80 px-2 py-0.5 rounded-full border border-red-300 transition-colors"
+                    title="Click to re-check local backend at localhost:8000"
+                  >
+                    <RefreshCw size={11} className="text-red-700" />
+                    Local Backend Offline
+                  </button>
                 ) : serverStatus === "waking" ? (
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-900 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
                     <RefreshCw size={11} className="animate-spin text-amber-700" />
@@ -186,8 +242,8 @@ export function Auth({ onAuthed }) {
             {mode === "login"
               ? "Welcome to Draftly — sign in to access your college project documentation binder."
               : mode === "register"
-              ? "Register a new logbook binder to start generating university-formatted project reports."
-              : "Enter your email and new password (min 8 chars) to update credentials and open your workspace."}
+                ? "Register a new logbook binder to start generating university-formatted project reports."
+                : "Enter your email and new password (min 8 chars) to update credentials and open your workspace."}
           </p>
 
           {/* Ruled Notebook Form Inputs */}
@@ -281,16 +337,19 @@ export function Auth({ onAuthed }) {
             )}
           </div>
 
-          {/* Render Free-Tier Server Wakeup Progress Indicator with Live Timer */}
+          {/* Server Connection / Wakeup Progress Indicator with Live Timer */}
           {wakingUp && (
             <div className="mt-4 p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs flex items-center gap-2.5 animate-pulse">
               <RefreshCw className="animate-spin text-amber-600 flex-shrink-0" size={16} />
               <div className="flex-1">
                 <div className="font-bold">
-                  {retryNotice || "Connecting to cloud server..."} {elapsed > 0 && `(${elapsed}s)`}
+                  {retryNotice || (IS_LOCAL_API ? "Connecting to local backend..." : "Connecting to cloud server...")}{" "}
+                  {elapsed > 0 && `(${elapsed}s)`}
                 </div>
                 <div className="text-[11px] text-amber-800 mt-0.5">
-                  The free Render backend spins down when idle and takes ~30–60s to wake up. Please keep this tab open!
+                  {IS_LOCAL_API
+                    ? "Waiting for local FastAPI server at http://localhost:8000. Run start_dev.bat if it is not started yet."
+                    : "The free Render backend spins down when idle and takes ~30–60s to wake up. Please keep this tab open!"}
                 </div>
               </div>
             </div>
@@ -303,19 +362,21 @@ export function Auth({ onAuthed }) {
                 <span>⚠️ {error}</span>
                 {(error.toLowerCase().includes("timed out") ||
                   error.toLowerCase().includes("spinning up") ||
+                  error.toLowerCase().includes("did not start") ||
+                  error.toLowerCase().includes("not running") ||
                   error.toLowerCase().includes("connect")) && (
-                  <button
-                    type="button"
-                    onClick={() => submit()}
-                    className="flex-shrink-0 bg-red-200 hover:bg-red-300 text-red-900 px-2 py-1 rounded text-[11px] font-bold border border-red-400 flex items-center gap-1"
-                  >
-                    <RefreshCw size={12} /> Retry Now
-                  </button>
-                )}
+                    <button
+                      type="button"
+                      onClick={() => submit()}
+                      className="flex-shrink-0 bg-red-200 hover:bg-red-300 text-red-900 px-2 py-1 rounded text-[11px] font-bold border border-red-400 flex items-center gap-1"
+                    >
+                      <RefreshCw size={12} /> Retry Now
+                    </button>
+                  )}
               </div>
               {error.toLowerCase().includes("invalid email or password") && (
                 <div className="font-normal text-slate-700 text-[11px] border-t border-red-200 pt-1.5">
-                  Tip: If using the default student account, click <strong>"Auto-fill Verified Login"</strong> above or use <strong>"Forgot password or need to reset?"</strong> below.
+                  Tip: Click <strong>"Student Login"</strong> or <strong>"Admin / Faculty Login"</strong> above, or use <strong>"Forgot password or need to reset?"</strong> below.
                 </div>
               )}
             </div>
@@ -334,10 +395,10 @@ export function Auth({ onAuthed }) {
                   ? `Opening Book... (${elapsed}s)`
                   : "Opening Book..."
                 : mode === "login"
-                ? "Open Draftly Workspace"
-                : mode === "register"
-                ? "Create Draftly Account"
-                : "Reset Password & Open Workspace"}
+                  ? "Open Draftly Workspace"
+                  : mode === "register"
+                    ? "Create Draftly Account"
+                    : "Reset Password & Open Workspace"}
             </span>
           </button>
 
