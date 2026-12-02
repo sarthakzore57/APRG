@@ -37,37 +37,18 @@ export async function checkServerHealth(timeoutMs = IS_LOCAL_API ? 2500 : 8000) 
   try {
     const res = await fetch(`${ROOT_URL}/health`, {
       method: "GET",
-      cache: "no-store",
       signal: controller.signal,
     });
     clearTimeout(timer);
-    return res.ok;
-  } catch {
+    return { ok: res.ok, status: res.status, reason: res.ok ? "ok" : `HTTP ${res.status}` };
+  } catch (err) {
     clearTimeout(timer);
-    return false;
-  }
-}
-
-export async function waitForBackendReady({ maxWaitMs = IS_LOCAL_API ? 4000 : 110000, onAttempt } = {}) {
-  const startedAt = Date.now();
-  let attempt = 0;
-
-  while (true) {
-    attempt += 1;
-    if (onAttempt) onAttempt(attempt, Math.floor((Date.now() - startedAt) / 1000));
-    const ok = await checkServerHealth(IS_LOCAL_API ? 2000 : 8000);
-    if (ok) return true;
-
-    const elapsedMs = Date.now() - startedAt;
-    if (elapsedMs >= maxWaitMs) return false;
-
-    const delayMs = IS_LOCAL_API ? 1000 : 2500;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, maxWaitMs - elapsedMs)));
+    return { ok: false, status: 0, reason: err?.name === "AbortError" ? "Timed out" : err?.message || "Network error" };
   }
 }
 
 export function warmupBackend() {
-  fetch(`${ROOT_URL}/health`, { method: "GET", cache: "no-store" }).catch(() => {});
+  fetch(`${ROOT_URL}/health`, { method: "GET" }).catch(() => {});
 }
 
 async function request(path, options = {}) {
@@ -96,14 +77,14 @@ async function request(path, options = {}) {
 
       // Render edge proxy returns 502/503/504 while spinning up free instances
       if ([502, 503, 504].includes(response.status) && attempt <= maxRetries) {
-        if (onRetry) onRetry(attempt, maxRetries);
-        await new Promise((r) => setTimeout(r, 2500));
+        if (onRetry) onRetry(attempt, maxRetries, `HTTP ${response.status}`);
+        await new Promise((r) => setTimeout(r, 3000));
         continue;
       }
 
       if (!response.ok) {
         const error = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(formatErrorDetail(error.detail || error.message || "Request failed"));
+        throw new Error(formatErrorDetail(error.detail || error.message || `Request failed (HTTP ${response.status})`));
       }
       return await response.json();
     } catch (err) {
@@ -114,8 +95,9 @@ async function request(path, options = {}) {
         err.message.toLowerCase().includes("networkerror");
 
       if (isNetworkOrTimeout && attempt <= maxRetries) {
-        if (onRetry) onRetry(attempt, maxRetries);
-        await new Promise((r) => setTimeout(r, 3000));
+        const reason = err.name === "AbortError" ? "Timeout" : err.message;
+        if (onRetry) onRetry(attempt, maxRetries, reason);
+        await new Promise((r) => setTimeout(r, IS_LOCAL_API ? 1000 : 3000));
         continue;
       }
 
@@ -123,14 +105,14 @@ async function request(path, options = {}) {
         throw new Error(
           IS_LOCAL_API
             ? `Local backend server (${API_URL}) timed out. Make sure the backend is running via start_dev.bat or uvicorn.`
-            : "Request timed out. The Render cloud backend is not responding yet; please wait a moment and try again."
+            : `Request timed out calling ${API_URL}${path}. The Render backend may still be starting up; please retry.`
         );
       }
       if (err.message === "Failed to fetch" || err.message.toLowerCase().includes("networkerror")) {
         throw new Error(
           IS_LOCAL_API
             ? `Cannot reach local backend server at ${API_URL}. Run start_dev.bat (or start uvicorn in backend/) and click Retry Now.`
-            : "Unable to connect to the cloud backend server. It may still be starting up or temporarily unavailable on Render."
+            : `Network/CORS blocked when calling ${API_URL}${path} (${err.message}). If using Brave, try turning Brave Shields down for this site or check your network.`
         );
       }
       throw err;
@@ -204,8 +186,8 @@ export const api = {
     return request("/auth/register", {
       method: "POST",
       body: JSON.stringify(cleanPayload),
-      timeoutMs: 25000,
-      maxRetries: IS_LOCAL_API ? 0 : 1,
+      timeoutMs: IS_LOCAL_API ? 10000 : 25000,
+      maxRetries: IS_LOCAL_API ? 0 : 4,
       ...options,
     });
   },
@@ -217,8 +199,8 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,
-      timeoutMs: 25000,
-      maxRetries: IS_LOCAL_API ? 0 : 1,
+      timeoutMs: IS_LOCAL_API ? 10000 : 25000,
+      maxRetries: IS_LOCAL_API ? 0 : 4,
       ...options,
     });
   },
@@ -230,8 +212,8 @@ export const api = {
     return request("/auth/reset-password", {
       method: "POST",
       body: JSON.stringify(cleanPayload),
-      timeoutMs: 25000,
-      maxRetries: IS_LOCAL_API ? 0 : 1,
+      timeoutMs: IS_LOCAL_API ? 10000 : 25000,
+      maxRetries: IS_LOCAL_API ? 0 : 4,
       ...options,
     });
   },

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { BookOpen, CheckCircle2, Eye, EyeOff, KeyRound, LogIn, Mail, RefreshCw, ShieldCheck, Sparkles, User, UserPlus, Zap } from "lucide-react";
-import { api, checkServerHealth, IS_LOCAL_API, setSession, waitForBackendReady, warmupBackend } from "../api/client";
+import { api, checkServerHealth, IS_LOCAL_API, setSession, warmupBackend } from "../api/client";
 
 export function Auth({ onAuthed }) {
   const [mode, setMode] = useState("login"); // "login" | "register" | "reset"
@@ -11,6 +11,7 @@ export function Auth({ onAuthed }) {
   const [elapsed, setElapsed] = useState(0);
   const [retryNotice, setRetryNotice] = useState("");
   const [serverStatus, setServerStatus] = useState("checking"); // "checking" | "online" | "waking"
+  const [healthReason, setHealthReason] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   // Pre-warm backend and monitor health on mount
@@ -20,12 +21,14 @@ export function Auth({ onAuthed }) {
     let pollTimer;
 
     async function probeServer() {
-      const isOnline = await checkServerHealth(IS_LOCAL_API ? 2500 : 6000);
+      const health = await checkServerHealth(IS_LOCAL_API ? 2500 : 8000);
       if (!isMounted) return;
-      if (isOnline) {
+      if (health.ok) {
         setServerStatus("online");
+        setHealthReason("");
       } else {
         setServerStatus(IS_LOCAL_API ? "offline" : "waking");
+        setHealthReason(health.reason || "");
         // Keep checking every 4-6 seconds until reachable
         pollTimer = setTimeout(probeServer, IS_LOCAL_API ? 4000 : 6000);
       }
@@ -80,42 +83,13 @@ export function Auth({ onAuthed }) {
     setRetryNotice("");
 
     try {
-      if (serverStatus !== "online") {
-        setRetryNotice(
-          IS_LOCAL_API
-            ? "Checking local backend server at localhost:8000..."
-            : "Waking cloud server on Render before signing in..."
-        );
-        const ready = await waitForBackendReady({
-          onAttempt: (attempt) => {
-            if (attempt > 1) {
-              setRetryNotice(
-                IS_LOCAL_API
-                  ? `Waiting for local backend server (check ${attempt})...`
-                  : `Cloud server is spinning up, checking readiness (attempt ${attempt})...`
-              );
-            }
-          },
-        });
-        if (!ready) {
-          setServerStatus(IS_LOCAL_API ? "offline" : "waking");
-          throw new Error(
-            IS_LOCAL_API
-              ? "Local backend server is not running on http://localhost:8000. Run start_dev.bat (or start uvicorn in backend/) and click Retry Now."
-              : "Cloud backend server did not start within 110s. The Render free-tier service may still be booting or failing to start (check Render service logs & database status)."
-          );
-        }
-        setServerStatus("online");
-        setRetryNotice("");
-      }
-
       let result;
       const options = {
-        onRetry: (attempt, max) => {
+        onRetry: (attempt, max, reason) => {
           setRetryNotice(
             IS_LOCAL_API
               ? `Retrying local server connection (${attempt}/${max})...`
-              : `Cloud server is spinning up, retrying automatically (attempt ${attempt}/${max})...`
+              : `Cloud server is waking up (${reason || "connecting"}), retrying (${attempt}/${max})...`
           );
         },
       };
@@ -127,11 +101,13 @@ export function Auth({ onAuthed }) {
       } else {
         result = await api.resetPassword({ email: cleanEmail, new_password: cleanPassword }, options);
       }
+      setServerStatus("online");
       setSession(result.access_token, result.user);
       onAuthed();
     } catch (err) {
       if (
         err.message.toLowerCase().includes("connect") ||
+        err.message.toLowerCase().includes("network") ||
         err.message.toLowerCase().includes("timed out") ||
         err.message.toLowerCase().includes("not running")
       ) {
@@ -211,8 +187,8 @@ export function Auth({ onAuthed }) {
                   <button
                     type="button"
                     onClick={async () => {
-                      const ok = await checkServerHealth(2500);
-                      if (ok) {
+                      const health = await checkServerHealth(2500);
+                      if (health.ok) {
                         setServerStatus("online");
                         setError("");
                       }
@@ -224,9 +200,12 @@ export function Auth({ onAuthed }) {
                     Local Backend Offline
                   </button>
                 ) : serverStatus === "waking" ? (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-900 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-300 animate-pulse">
+                  <span
+                    title={healthReason ? `Health check: ${healthReason}` : "Checking server status"}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-900 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-300 animate-pulse"
+                  >
                     <RefreshCw size={11} className="animate-spin text-amber-700" />
-                    Server Waking Up (~45s)
+                    Server Waking Up {healthReason ? `(${healthReason})` : "(~45s)"}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-300">
@@ -364,6 +343,8 @@ export function Auth({ onAuthed }) {
                   error.toLowerCase().includes("spinning up") ||
                   error.toLowerCase().includes("did not start") ||
                   error.toLowerCase().includes("not running") ||
+                  error.toLowerCase().includes("network") ||
+                  error.toLowerCase().includes("blocked") ||
                   error.toLowerCase().includes("connect")) && (
                     <button
                       type="button"
