@@ -102,7 +102,7 @@ export function Auth({ onAuthed }) {
           throw new Error(
             IS_LOCAL_API
               ? "Local backend server is not running on http://localhost:8000. Run start_dev.bat (or start uvicorn in backend/) and click Retry Now."
-              : "Cloud backend server did not start within 55s. The Render free-tier service may still be booting or failing to start (check Render service logs & database status)."
+              : "Cloud backend server did not start within 110s. The Render free-tier service may still be booting or failing to start (check Render service logs & database status)."
           );
         }
         setServerStatus("online");

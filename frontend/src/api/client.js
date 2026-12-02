@@ -47,7 +47,7 @@ export async function checkServerHealth(timeoutMs = IS_LOCAL_API ? 2500 : 8000) 
   }
 }
 
-export async function waitForBackendReady({ maxWaitMs = IS_LOCAL_API ? 4000 : 55000, onAttempt } = {}) {
+export async function waitForBackendReady({ maxWaitMs = IS_LOCAL_API ? 4000 : 110000, onAttempt } = {}) {
   const startedAt = Date.now();
   let attempt = 0;
 
