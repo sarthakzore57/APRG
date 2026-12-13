@@ -31,24 +31,36 @@ export function getUser() {
   }
 }
 
-export async function checkServerHealth(timeoutMs = IS_LOCAL_API ? 2500 : 8000) {
+export async function checkServerHealth(timeoutMs = IS_LOCAL_API ? 2500 : 12000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${ROOT_URL}/health`, {
       method: "GET",
+      cache: "no-store",
       signal: controller.signal,
     });
     clearTimeout(timer);
-    return { ok: res.ok, status: res.status, reason: res.ok ? "ok" : `HTTP ${res.status}` };
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      return { ok: true, status: res.status, db: data?.db || "ok", reason: "ok" };
+    }
+    const reason = [502, 503, 504].includes(res.status) ? "Starting up" : `HTTP ${res.status}`;
+    return { ok: false, status: res.status, reason };
   } catch (err) {
     clearTimeout(timer);
-    return { ok: false, status: 0, reason: err?.name === "AbortError" ? "Timed out" : err?.message || "Network error" };
+    const reason =
+      err?.name === "AbortError"
+        ? "Timed out"
+        : err?.message === "Failed to fetch"
+          ? "Connecting"
+          : err?.message || "Network error";
+    return { ok: false, status: 0, reason };
   }
 }
 
 export function warmupBackend() {
-  fetch(`${ROOT_URL}/health`, { method: "GET" }).catch(() => {});
+  fetch(`${ROOT_URL}/health`, { method: "GET", cache: "no-store" }).catch(() => {});
 }
 
 async function request(path, options = {}) {
@@ -105,7 +117,7 @@ async function request(path, options = {}) {
         throw new Error(
           IS_LOCAL_API
             ? `Local backend server (${API_URL}) timed out. Make sure the backend is running via start_dev.bat or uvicorn.`
-            : `Request timed out calling ${API_URL}${path}. The Render backend may still be starting up; please retry.`
+            : `Request timed out calling ${API_URL}${path}. The Render backend is not responding — the Render service or its database may be paused or still starting up.`
         );
       }
       if (err.message === "Failed to fetch" || err.message.toLowerCase().includes("networkerror")) {
@@ -186,8 +198,8 @@ export const api = {
     return request("/auth/register", {
       method: "POST",
       body: JSON.stringify(cleanPayload),
-      timeoutMs: IS_LOCAL_API ? 10000 : 25000,
-      maxRetries: IS_LOCAL_API ? 0 : 4,
+      timeoutMs: IS_LOCAL_API ? 10000 : 60000,
+      maxRetries: IS_LOCAL_API ? 0 : 1,
       ...options,
     });
   },
@@ -199,8 +211,8 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,
-      timeoutMs: IS_LOCAL_API ? 10000 : 25000,
-      maxRetries: IS_LOCAL_API ? 0 : 4,
+      timeoutMs: IS_LOCAL_API ? 10000 : 60000,
+      maxRetries: IS_LOCAL_API ? 0 : 1,
       ...options,
     });
   },
@@ -212,8 +224,8 @@ export const api = {
     return request("/auth/reset-password", {
       method: "POST",
       body: JSON.stringify(cleanPayload),
-      timeoutMs: IS_LOCAL_API ? 10000 : 25000,
-      maxRetries: IS_LOCAL_API ? 0 : 4,
+      timeoutMs: IS_LOCAL_API ? 10000 : 60000,
+      maxRetries: IS_LOCAL_API ? 0 : 1,
       ...options,
     });
   },

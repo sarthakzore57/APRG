@@ -20,7 +20,7 @@ def database_connect_args(database_url: str) -> dict:
 
 
 settings = get_settings()
-engine_options = {"pool_pre_ping": True}
+engine_options = {"pool_pre_ping": True, "pool_timeout": 10}
 connect_args = database_connect_args(settings.database_url)
 if connect_args:
     engine_options["connect_args"] = connect_args

@@ -10,7 +10,7 @@ export function Auth({ onAuthed }) {
   const [wakingUp, setWakingUp] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [retryNotice, setRetryNotice] = useState("");
-  const [serverStatus, setServerStatus] = useState("checking"); // "checking" | "online" | "waking"
+  const [serverStatus, setServerStatus] = useState("checking"); // "checking" | "online" | "waking" | "unreachable" | "offline"
   const [healthReason, setHealthReason] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
@@ -19,18 +19,25 @@ export function Auth({ onAuthed }) {
     warmupBackend();
     let isMounted = true;
     let pollTimer;
+    let failedProbes = 0;
 
     async function probeServer() {
-      const health = await checkServerHealth(IS_LOCAL_API ? 2500 : 8000);
+      const health = await checkServerHealth(IS_LOCAL_API ? 2500 : 12000);
       if (!isMounted) return;
       if (health.ok) {
+        failedProbes = 0;
         setServerStatus("online");
         setHealthReason("");
       } else {
-        setServerStatus(IS_LOCAL_API ? "offline" : "waking");
+        failedProbes += 1;
+        if (IS_LOCAL_API) {
+          setServerStatus("offline");
+        } else {
+          setServerStatus(failedProbes >= 5 ? "unreachable" : "waking");
+        }
         setHealthReason(health.reason || "");
-        // Keep checking every 4-6 seconds until reachable
-        pollTimer = setTimeout(probeServer, IS_LOCAL_API ? 4000 : 6000);
+        // Keep checking until reachable (slower interval once marked unreachable)
+        pollTimer = setTimeout(probeServer, IS_LOCAL_API ? 4000 : failedProbes >= 5 ? 15000 : 6000);
       }
     }
 
@@ -109,9 +116,10 @@ export function Auth({ onAuthed }) {
         err.message.toLowerCase().includes("connect") ||
         err.message.toLowerCase().includes("network") ||
         err.message.toLowerCase().includes("timed out") ||
-        err.message.toLowerCase().includes("not running")
+        err.message.toLowerCase().includes("not running") ||
+        err.message.toLowerCase().includes("unavailable")
       ) {
-        setServerStatus(IS_LOCAL_API ? "offline" : "waking");
+        setServerStatus(IS_LOCAL_API ? "offline" : err.message.toLowerCase().includes("timed out") ? "unreachable" : "waking");
       }
       setError(err.message);
     } finally {
@@ -199,13 +207,34 @@ export function Auth({ onAuthed }) {
                     <RefreshCw size={11} className="text-red-700" />
                     Local Backend Offline
                   </button>
+                ) : serverStatus === "unreachable" ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setServerStatus("waking");
+                      const health = await checkServerHealth(12000);
+                      if (health.ok) {
+                        setServerStatus("online");
+                        setHealthReason("");
+                        setError("");
+                      } else {
+                        setServerStatus("unreachable");
+                        setHealthReason(health.reason || "");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-red-900 bg-red-100/90 hover:bg-red-200/80 px-2 py-0.5 rounded-full border border-red-300 transition-colors"
+                    title="Render backend did not respond. Click to retry health check."
+                  >
+                    <RefreshCw size={11} className="text-red-700" />
+                    Backend Unreachable (Retry)
+                  </button>
                 ) : serverStatus === "waking" ? (
                   <span
                     title={healthReason ? `Health check: ${healthReason}` : "Checking server status"}
                     className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-900 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-300 animate-pulse"
                   >
                     <RefreshCw size={11} className="animate-spin text-amber-700" />
-                    Server Waking Up {healthReason ? `(${healthReason})` : "(~45s)"}
+                    Server Waking Up {healthReason && healthReason !== "Connecting" ? `(${healthReason})` : "(~45s)"}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-300">
@@ -341,6 +370,8 @@ export function Auth({ onAuthed }) {
                 <span>⚠️ {error}</span>
                 {(error.toLowerCase().includes("timed out") ||
                   error.toLowerCase().includes("spinning up") ||
+                  error.toLowerCase().includes("waking up") ||
+                  error.toLowerCase().includes("unavailable") ||
                   error.toLowerCase().includes("did not start") ||
                   error.toLowerCase().includes("not running") ||
                   error.toLowerCase().includes("network") ||

@@ -27,7 +27,7 @@ export function Layout({ children, onLogout }) {
                 </span>
               </div>
               <p className="text-sm text-slate-500 flex items-center gap-1.5 font-handwriting">
-                <span>Smart Academic Report & Thesis Generator</span>
+                <span>Report Generator</span>
                 <span className="text-slate-300">•</span>
                 <span className="text-[#1e40af] font-bold">College Lab Edition</span>
               </p>
