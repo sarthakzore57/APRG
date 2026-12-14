@@ -1,6 +1,6 @@
 const RAW_API_URL =
   import.meta.env.VITE_API_URL ||
-  (import.meta.env.DEV ? "http://localhost:8000/api" : "https://gaai-aprg-backend-0xoy.onrender.com/api");
+  (import.meta.env.DEV ? "http://localhost:8000/api" : "https://gaai-aprg-backend.onrender.com/api");
 
 export const API_URL = String(RAW_API_URL).replace(/[\s"']+/g, "").replace(/\/+$/, "");
 export const ROOT_URL = API_URL.replace(/\/api$/i, "");
