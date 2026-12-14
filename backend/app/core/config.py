@@ -62,7 +62,11 @@ class Settings(BaseSettings):
         ]
         query_keys = {k.lower() for k, _ in filtered_query}
         hostname = (parts.hostname or "").lower()
-        if (hostname.endswith(".supabase.com") or hostname.endswith(".neon.tech")) and "sslmode" not in query_keys:
+        if (
+            hostname.endswith(".supabase.com")
+            or hostname.endswith(".supabase.co")
+            or hostname.endswith(".neon.tech")
+        ) and "sslmode" not in query_keys:
             filtered_query.append(("sslmode", "require"))
 
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(filtered_query), parts.fragment))

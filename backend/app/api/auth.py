@@ -22,6 +22,16 @@ def _wait_initial_db_ready() -> None:
     wait_for_db_init(timeout=6.0)
 
 
+def _raise_db_unavailable(db: Session, exc: SQLAlchemyError) -> None:
+    from app.main import sanitize_db_error
+
+    db.rollback()
+    raise HTTPException(
+        status_code=503,
+        detail=f"Database unavailable: {sanitize_db_error(exc)}",
+    ) from exc
+
+
 @router.post("/register", response_model=TokenRead)
 def register(payload: UserCreate, db: Session = Depends(get_db)) -> TokenRead:
     _wait_initial_db_ready()
@@ -42,11 +52,7 @@ def register(payload: UserCreate, db: Session = Depends(get_db)) -> TokenRead:
     except HTTPException:
         raise
     except SQLAlchemyError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="Database is temporarily unavailable or waking up. Please retry in a few seconds.",
-        ) from exc
+        _raise_db_unavailable(db, exc)
     return TokenRead(access_token=create_access_token(user.email), user=user)
 
 
@@ -61,11 +67,7 @@ def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
             ensure_default_users(db)
             user = db.scalar(select(User).where(func.lower(User.email) == clean_email))
     except SQLAlchemyError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="Database is temporarily unavailable or waking up. Please retry in a few seconds.",
-        ) from exc
+        _raise_db_unavailable(db, exc)
     if not user or not verify_password(clean_password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
     return TokenRead(access_token=create_access_token(user.email), user=user)
@@ -88,11 +90,7 @@ def reset_password(payload: PasswordReset, db: Session = Depends(get_db)) -> Tok
         db.commit()
         db.refresh(user)
     except SQLAlchemyError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="Database is temporarily unavailable or waking up. Please retry in a few seconds.",
-        ) from exc
+        _raise_db_unavailable(db, exc)
     return TokenRead(access_token=create_access_token(user.email), user=user)
 
 

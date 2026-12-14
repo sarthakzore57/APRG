@@ -43,7 +43,14 @@ export async function checkServerHealth(timeoutMs = IS_LOCAL_API ? 2500 : 12000)
     clearTimeout(timer);
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      return { ok: true, status: res.status, db: data?.db || "ok", reason: "ok" };
+      const db = data?.db || "ok";
+      return {
+        ok: true,
+        status: res.status,
+        db,
+        dbError: data?.db_error || "",
+        reason: db === "error" ? data?.db_error || "Database unavailable" : "ok",
+      };
     }
     const reason = [502, 503, 504].includes(res.status) ? "Starting up" : `HTTP ${res.status}`;
     return { ok: false, status: res.status, reason };

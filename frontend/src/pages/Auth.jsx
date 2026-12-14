@@ -26,8 +26,14 @@ export function Auth({ onAuthed }) {
       if (!isMounted) return;
       if (health.ok) {
         failedProbes = 0;
-        setServerStatus("online");
-        setHealthReason("");
+        if (health.db === "error") {
+          setServerStatus("db_error");
+          setHealthReason(health.dbError || "Database unavailable");
+          pollTimer = setTimeout(probeServer, IS_LOCAL_API ? 5000 : 15000);
+        } else {
+          setServerStatus("online");
+          setHealthReason("");
+        }
       } else {
         failedProbes += 1;
         if (IS_LOCAL_API) {
@@ -207,6 +213,30 @@ export function Auth({ onAuthed }) {
                     <RefreshCw size={11} className="text-red-700" />
                     Local Backend Offline
                   </button>
+                ) : serverStatus === "db_error" ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setServerStatus("checking");
+                      const health = await checkServerHealth(12000);
+                      if (health.ok && health.db !== "error") {
+                        setServerStatus("online");
+                        setHealthReason("");
+                        setError("");
+                      } else if (health.ok) {
+                        setServerStatus("db_error");
+                        setHealthReason(health.dbError || "Database unavailable");
+                      } else {
+                        setServerStatus(IS_LOCAL_API ? "offline" : "unreachable");
+                        setHealthReason(health.reason || "");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-red-900 bg-red-100/90 hover:bg-red-200/80 px-2 py-0.5 rounded-full border border-red-300 transition-colors"
+                    title={healthReason || "Backend is online, but the database connection failed."}
+                  >
+                    <RefreshCw size={11} className="text-red-700" />
+                    Database Offline (Retry)
+                  </button>
                 ) : serverStatus === "unreachable" ? (
                   <button
                     type="button"
@@ -359,6 +389,16 @@ export function Auth({ onAuthed }) {
                     ? "Waiting for local FastAPI server at http://localhost:8000. Run start_dev.bat if it is not started yet."
                     : "The free Render backend spins down when idle and takes ~30–60s to wake up. Please keep this tab open!"}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Database Unavailable Banner */}
+          {serverStatus === "db_error" && !error && (
+            <div className="sticky-note mt-4 p-3 rounded text-xs font-bold text-red-900 border-red-300 bg-red-100 space-y-1">
+              <div>⚠️ Backend is online, but its database is unavailable.</div>
+              <div className="font-normal text-[11px] text-red-800 break-words">
+                {healthReason || "Check Render DATABASE_URL and ensure your database (Supabase / Render PostgreSQL) is active."}
               </div>
             </div>
           )}
